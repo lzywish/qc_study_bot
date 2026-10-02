@@ -17,7 +17,7 @@ from deepagents import create_deep_agent        # builds an agent (model + tools
 
 # --- Configuration -------------------------------------------------------------
 # ALL_CAPS names are a Python convention meaning "constant - don't change this at runtime".
-MODEL_NAME = "gemma4:e2b"   # must match a model shown by `ollama list`
+MODEL_NAME = "gemma4:26b"   # must match a model shown by `ollama list`
 
 
 def setup_langsmith():

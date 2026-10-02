@@ -38,8 +38,10 @@ CHROMA_DIR = BASE_DIR / "data" / "chroma_db"    # where Chroma saves the vector 
 
 # A set (curly braces, no key: value pairs) - fast "is this in it?" checks, no duplicates.
 TEXT_EXTENSIONS = {".md", ".txt"}
+# `|` on two sets joins them: every extension we know how to load.
+SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS | {".pdf"}
 
-CHAT_MODEL = "gemma4:e2b"              # must match a model shown by `ollama list`
+CHAT_MODEL = "gemma4:26b"              # must match a model shown by `ollama list`
 # Tutorial uses OpenAIEmbeddings (needs a paid API key); we use a local Ollama model instead.
 # Pull it once first:   ollama pull nomic-embed-text
 EMBEDDING_MODEL = "nomic-embed-text"
@@ -50,115 +52,115 @@ COLLECTION_NAME = "study_docs"         # name of the "table" inside the Chroma d
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 
+# How many chunks to embed and save per call. Sending every chunk in one go makes
+# one huge request to Ollama (slow, can time out) and can exceed Chroma's max batch size.
+EMBED_BATCH_SIZE = 64
 
-# --- 1. Load documents ----------------------------------------------------------
 
-# `-> list[Document]` is a type hint: it documents that the function returns a list
-# of Document objects. Python doesn't enforce it, but editors use it for autocomplete.
-def load_text_files(folder: Path = DOCS_DIR) -> list[Document]:
-    """Read every .md and .txt file in `folder` (and its subfolders) into Documents."""
-    docs: list[Document] = []  # empty list we'll add Documents to
+# --- 1. Choose and load a document ------------------------------------------------
 
+def list_document_files(folder: Path = DOCS_DIR) -> list[Path]:
+    """Return every .md, .txt and .pdf file in `folder` (and its subfolders)."""
     # rglob("*") walks the folder and ALL subfolders, yielding every path.
+    # .suffix is the extension (".pdf"); .lower() so ".PDF" also matches.
     # sorted(...) gives a stable alphabetical order.
-    for path in sorted(folder.rglob("*")):
-        # .suffix is the extension (".md"); .lower() so ".MD" also matches.
-        if path.suffix.lower() not in TEXT_EXTENSIONS:
-            continue  # skip this file and move to the next one
+    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS)
 
+
+def choose_files(files: list[Path]) -> list[Path]:
+    """Ask the user which file to study. Returns the chosen file(s)."""
+    print(f"\nStudy files in {DOCS_DIR}:")
+    # enumerate(list, start=1) gives (number, item) pairs: (1, file1), (2, file2), ...
+    for number, path in enumerate(files, start=1):
+        print(f"  {number}. {path.relative_to(DOCS_DIR)}")
+    print("  a. All files (slow the first time - every file gets embedded)")
+
+    # Keep asking until we get a valid answer. `while True` loops until a `return`.
+    while True:
+        answer = input("Which file do you want to study? Enter a number (or 'a'): ").strip().lower()
+        if answer == "a":
+            return files
+        # .isdigit() is True only for strings like "3", so int() below can't crash.
+        if answer.isdigit() and 1 <= int(answer) <= len(files):
+            return [files[int(answer) - 1]]   # lists start at 0, the menu starts at 1
+        print(f"Please enter a number from 1 to {len(files)}, or 'a'.")
+
+
+def source_name(path: Path) -> str:
+    """The name stored in each chunk's metadata, e.g. "docs-rag-agent\\MA1001.pdf"."""
+    # relative_to(BASE_DIR) shortens the full path so it's the same on any computer.
+    return str(path.relative_to(BASE_DIR))
+
+
+def load_file(path: Path) -> list[Document]:
+    """Read one file into Documents: one per PDF page, or one for a text file."""
+    source = source_name(path)
+
+    if path.suffix.lower() in TEXT_EXTENSIONS:
         # errors="ignore" skips any bytes that aren't valid UTF-8 instead of crashing.
         text = path.read_text(encoding="utf-8", errors="ignore")
+        # .strip() removes whitespace; an empty string counts as False, so blank files give [].
+        return [Document(page_content=text, metadata={"source": source})] if text.strip() else []
 
-        # .strip() removes whitespace; an empty string counts as False, so this skips blank files.
-        if not text.strip():
-            continue
+    # try/except catches errors so a broken or password-protected PDF doesn't crash the program.
+    try:
+        reader = PdfReader(path)
+    except Exception as e:  # `as e` stores the error in variable e
+        print(f"Skipping {path.name}: {e}")
+        return []
 
-        # metadata is a dict ({key: value}) stored alongside the text, so search
-        # results can tell you which file they came from.
-        # relative_to(BASE_DIR) shortens the full path to e.g. "docs-rag-agent\notes.md".
-        docs.append(Document(page_content=text, metadata={"source": str(path.relative_to(BASE_DIR))}))
-
-    return docs
-
-
-def load_pdf_files(folder: Path = DOCS_DIR) -> list[Document]:
-    """Read every .pdf in `folder` (and its subfolders), one Document per page."""
     docs: list[Document] = []
-
-    # Walk every file and check the extension ourselves (lowercased) so "NOTES.PDF" also counts.
-    for path in sorted(folder.rglob("*")):
-        if path.suffix.lower() != ".pdf":
-            continue
-
-        # try/except catches errors so one broken or password-protected PDF
-        # doesn't crash the whole load.
-        try:
-            reader = PdfReader(path)
-        except Exception as e:  # `as e` stores the error in variable e
-            print(f"Skipping {path.name}: {e}")
-            continue
-
-        # enumerate(list, start=1) gives (number, item) pairs: (1, page1), (2, page2), ...
-        for page_number, page in enumerate(reader.pages, start=1):
-            # extract_text() can return None for image-only (scanned) pages;
-            # `or ""` swaps None for an empty string so .strip() below doesn't crash.
-            text = page.extract_text() or ""
-            if not text.strip():
-                continue  # nothing readable on this page (e.g. a scanned image)
-
-            # Storing the page number lets the agent cite "notes.pdf, page 4".
-            docs.append(
-                Document(
-                    page_content=text,
-                    metadata={"source": str(path.relative_to(BASE_DIR)), "page": page_number},
-                )
-            )
-
-    return docs
-
-
-def load_documents() -> list[Document]:
-    """Load text files and PDFs together."""
-    # `+` on two lists joins them into one new list.
-    docs = load_text_files() + load_pdf_files()
-    # len(x) gives the number of items in a list.
-    print(f"Loaded {len(docs)} documents/pages from {DOCS_DIR}.")
+    for page_number, page in enumerate(reader.pages, start=1):
+        # extract_text() can return None for image-only (scanned) pages;
+        # `or ""` swaps None for an empty string so .strip() below doesn't crash.
+        text = page.extract_text() or ""
+        if not text.strip():
+            continue  # nothing readable on this page (e.g. a scanned image)
+        # Storing the page number lets the agent cite "notes.pdf, page 4".
+        docs.append(Document(page_content=text, metadata={"source": source, "page": page_number}))
     return docs
 
 
 # --- 2-4. Split, embed, store ----------------------------------------------------
 
-def build_vector_store() -> Chroma:
-    """Split the documents, embed the chunks and save them in Chroma."""
+def open_vector_store() -> Chroma:
+    """Open (or create) the Chroma database on disk."""
     # An embedding model turns text into a vector; texts with similar meaning get
     # vectors that are close together, which is what makes "search by meaning" work.
     embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
 
-    # Chroma is the tutorial's persistent option: the database is saved in
-    # CHROMA_DIR, so it survives between runs (unlike InMemoryVectorStore).
+    # Chroma saves the database in CHROMA_DIR, so it survives between runs.
     # str(...) converts the Path object to plain text, which Chroma expects.
-    vector_store = Chroma(
+    return Chroma(
         collection_name=COLLECTION_NAME,
         embedding_function=embeddings,
         persist_directory=str(CHROMA_DIR),
     )
 
-    docs = load_documents()
+
+def is_indexed(vector_store: Chroma, path: Path) -> bool:
+    """True if chunks from this file are already saved in Chroma."""
+    # .get(where=..., limit=1) fetches at most one stored chunk whose "source" matches.
+    existing = vector_store.get(where={"source": source_name(path)}, limit=1)
+    return bool(existing["ids"])
+
+
+def index_file(vector_store: Chroma, path: Path) -> None:
+    """Split one file into chunks, embed them in small batches and save them."""
+    docs = load_file(path)
     if not docs:
-        print(f"No .md, .txt or .pdf files found in {DOCS_DIR} - add some and run again.")
-        return vector_store
+        print(f"No readable text in {path.name} - skipping.")
+        return
 
     # "Recursive" means it tries to split on paragraphs first, then lines, then
     # words, so chunks break at natural points where possible.
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
     # split_documents keeps each chunk's metadata (source, page) from its parent document.
     all_splits = text_splitter.split_documents(docs)
-    print(f"Split documents into {len(all_splits)} chunks.")
 
     # Give every chunk a fixed ID built from where it came from, e.g.
-    # "docs-rag-agent\notes.pdf:p4:0". Chroma "upserts" by ID (update if it exists,
-    # insert if not), so re-running this script doesn't add duplicate copies.
-    # .get("page", "") returns "" when there's no "page" key (text files).
+    # "docs-rag-agent\notes.pdf:p4:1". Chroma "upserts" by ID (update if it exists,
+    # insert if not), so re-indexing a file doesn't add duplicate copies.
     ids = []
     counts: dict[str, int] = {}  # how many chunks we've seen per source+page so far
     for chunk in all_splits:
@@ -166,9 +168,25 @@ def build_vector_store() -> Chroma:
         counts[key] = counts.get(key, 0) + 1   # add 1 to this key's count (starting from 0)
         ids.append(f"{key}:{counts[key]}")
 
-    # Embeds every chunk (via Ollama) and saves it in Chroma.
-    vector_store.add_documents(documents=all_splits, ids=ids)
-    print(f"Indexed {len(all_splits)} chunks.")
+    # range(start, stop, step) gives 0, 64, 128, ... so each loop handles one batch.
+    # list[a:b] is a "slice": items from index a up to (not including) b.
+    total = len(all_splits)
+    for start in range(0, total, EMBED_BATCH_SIZE):
+        end = min(start + EMBED_BATCH_SIZE, total)
+        vector_store.add_documents(documents=all_splits[start:end], ids=ids[start:end])
+        print(f"  {path.name}: embedded {end}/{total} chunks", end="\r")  # \r rewrites the same line
+    print(f"\nIndexed {total} chunks from {path.name}.")
+
+
+def build_vector_store(files: list[Path]) -> Chroma:
+    """Make sure every chosen file is in Chroma, embedding only the ones that aren't yet."""
+    vector_store = open_vector_store()
+    for path in files:
+        if is_indexed(vector_store, path):
+            print(f"{path.name} is already indexed - skipping embedding.")
+        else:
+            print(f"Indexing {path.name}...")
+            index_file(vector_store, path)
     return vector_store
 
 
@@ -179,7 +197,7 @@ RAG_WORKFLOW_INSTRUCTIONS = """# Study documents Q&A workflow
 
 Answer questions using the indexed study documents.
 
-1. **Plan**: Use write_todos to break complex questions into focused search queries.
+1. **Plan**: Break complex questions into a few focused search queries.
 2. **Search**: Call search_documents with a query. The tool saves matching chunks under /retrieved/ and returns file paths.
 3. **Analyze**: Delegate each chunk file to the chunk-analyst subagent with task(). Include the user question and one file path per task. Launch multiple task() calls in parallel when you retrieved several chunks.
 4. **Synthesize**: Combine subagent summaries into a final answer that cites the source file (and page, for PDFs).
@@ -223,8 +241,19 @@ MAX_CONCURRENT_ANALYSTS = 3
 
 # --- 5. Agent: build it -------------------------------------------------------------
 
-def build_agent(vector_store: Chroma):
-    """Create the deep agent with a search tool and a chunk-analyst subagent."""
+def build_agent(vector_store: Chroma, files: list[Path] | None = None):
+    """Create the deep agent with a search tool and a chunk-analyst subagent.
+
+    If `files` is given, searches only look inside those files.
+    """
+    # Chroma "where" filter so search only returns chunks from the chosen file(s).
+    # None means "no filter" (search everything in the database).
+    search_filter = None
+    if files:
+        sources = [source_name(p) for p in files]
+        # One file: match it exactly. Several: "$in" matches any source in the list.
+        search_filter = {"source": sources[0]} if len(sources) == 1 else {"source": {"$in": sources}}
+
     # The backend is the agent's virtual filesystem. The search tool writes chunks
     # into it, and the agent's built-in read_file/grep tools read them back.
     # It must be the SAME object passed to create_deep_agent below.
@@ -245,8 +274,8 @@ def build_agent(vector_store: Chroma):
         Returns:
             File paths where retrieved chunks were saved under /retrieved/.
         """
-        # Find the 4 chunks whose meaning is closest to the query.
-        retrieved_docs = vector_store.similarity_search(query, k=4)
+        # Find the 4 chunks (from the chosen file(s)) whose meaning is closest to the query.
+        retrieved_docs = vector_store.similarity_search(query, k=4, filter=search_filter)
 
         # uuid4() is a random ID; .hex turns it into letters/digits; [:8] keeps the first 8.
         # Each search gets its own folder so results from different searches don't overwrite.
@@ -310,19 +339,28 @@ def build_agent(vector_store: Chroma):
     )
 
 
-EXAMPLE_QUERY = "Summarise the key points in my study documents."
-
 # __name__ is "__main__" only when you run this file directly (python rag.py),
 # not when another file does `import rag`.
 if __name__ == "__main__":
-    store = build_vector_store()
-    agent = build_agent(store)
+    all_files = list_document_files()
+    if not all_files:
+        # SystemExit stops the program and prints this message.
+        raise SystemExit(f"No .md, .txt or .pdf files found in {DOCS_DIR} - add some and run again.")
 
-    # Agents take a dict with a "messages" list as input.
-    result = agent.invoke({"messages": [HumanMessage(content=EXAMPLE_QUERY)]})
+    chosen = choose_files(all_files)
+    store = build_vector_store(chosen)
+    agent = build_agent(store, chosen)
 
-    # result.get("messages", []) returns [] if there's no "messages" key.
-    # msg.text is the message's text; empty for pure tool-call messages, so we skip those.
-    for msg in result.get("messages", []):
-        if msg.text:
-            print(msg.text)
+    # Keep answering questions until the user types "quit" (or presses Enter on an empty line).
+    while True:
+        question = input("\nAsk a question about this file (or 'quit'): ").strip()
+        if question.lower() in {"", "quit", "exit", "q"}:
+            break
+
+        print("Thinking... (searching the document and analysing chunks)")
+        # Agents take a dict with a "messages" list as input.
+        result = agent.invoke({"messages": [HumanMessage(content=question)]})
+
+        # result["messages"] holds every step: tool calls, search results and each
+        # subagent's summary. [-1] is the last one: the agent's final combined answer.
+        print("\n" + result["messages"][-1].text)
