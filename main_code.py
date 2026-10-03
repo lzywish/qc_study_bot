@@ -14,6 +14,8 @@ from langchain_ollama import ChatOllama         # LangChain wrapper that talks t
 from langchain.messages import HumanMessage     # a message object representing "the user said this"
 from deepagents import create_deep_agent        # builds an agent (model + tools + planning loop)
 
+from vision import clean_capture                # our own tool: strips noise/background from a capture
+
 
 # --- Configuration -------------------------------------------------------------
 # ALL_CAPS names are a Python convention meaning "constant - don't change this at runtime".
@@ -48,8 +50,8 @@ def main():
     model = ChatOllama(model=MODEL_NAME, temperature=0.3)
 
     # A list of tools (Python functions) the agent is allowed to call.
-    # [] is an empty list - add your own functions here later, e.g. tools = [search_notes].
-    tools = []
+    # The agent reads each function's docstring and type hints to decide when and how to call it.
+    tools = [clean_capture]
 
     # BUG FIX: the old code passed the string "ollama:gemma4:e2b" here, which built a
     # second, separate model and ignored the temperature set above. Passing the `model`

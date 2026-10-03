@@ -35,9 +35,8 @@ Define variables (BASE_DIR, DOCS_DIR, CHROMA_DIR, TEXT_EXTENSIONS, model names, 
 - Embeds every chunk and saves it into ChromaDB
 - Returns the vector store
 
-# Part 3 — Agent (not yet summarised) 
 
-P# Part 3 — Agent prompts and setup
+# Part 3 — Agent prompts and setup
 
 Define three instruction text blocks (just plain multi-line strings, not code):
 - `RAG_WORKFLOW_INSTRUCTIONS` — main agent's workflow: search first, delegate, synthesize, verify
@@ -84,3 +83,54 @@ Only runs if you execute this file directly (`python rag.py`), not if it's impor
 2. Builds the agent (`build_agent(store)`)
 3. Sends the agent an example question, wrapped in the format it expects
 4. Goes through everything the agent returned, and prints out only the parts that have actual readable text (skipping internal tool-call steps)
+
+# Part 6 — Vision (`vision.py`): capturing and cleaning images
+
+Define variables (IMAGE_EXTS, VIDEO_EXTS) — the file types the cleaner accepts
+
+**Function 6 — `capture_images`**
+- Grabs a set number of frames (default 10) from the webcam
+- Skips any frame that fails to capture
+- Saves each good frame as a PNG (`opencv0.png`, `opencv1.png`, ...)
+- Prints how many images were actually saved
+
+**Function 7 — `record_video`**
+- Reads the webcam's width and height so the video file matches the frames
+- Opens a video writer (`.mp4`) — stops early if it can't be opened
+- Records frame by frame and shows a live preview window until you press `q`
+- Wrapped in try/finally so the video file and window are always closed properly, even if something crashes
+
+**Cleanup step functions** (small pieces, each doing one job, used by Function 8)
+- `denoise` — blurs the image slightly to remove grainy noise
+- `threshold_mask` — splits the image into "bright" and "dark" using Otsu's method (picks the cut-off automatically); flips the result if the background was marked as the object
+- `color_mask` — keeps only pixels inside a colour range (HSV), for objects with a distinct colour
+- `grabcut_mask` — given a box around the object, separates the object from the background around it
+- `clean_mask` — removes leftover specks (opening) and fills small gaps (closing)
+- `largest_object` — finds every blob in the mask (contours), throws away tiny ones, and keeps only the biggest; real holes inside the object are kept, so defects aren't hidden
+- `_auto_mask` — runs threshold first to get a rough outline, then uses that outline's box for GrabCut to refine it; falls back to the rough outline if GrabCut fails
+- `_best_video_frame` — for videos from a fixed camera: learns what the empty scene looks like (background subtraction) and returns the frame where the object is largest; the video should start without the object in it
+
+**Function 8 — `clean_capture`** (the tool the AI agent can call)
+- Checks the file exists and is a supported image or video
+- Picks how to separate the object from the background based on `method`:
+  - `"auto"` (default) — images: threshold + GrabCut; videos: background subtraction
+  - `"threshold"` — object is much brighter or darker than the background
+  - `"color"` — needs `hsv_lower` and `hsv_upper`
+  - `"grabcut"` — needs `rect`, a box `[x, y, width, height]` around the object
+  - `"background"` — videos only
+- Crops to the object and makes the background transparent
+- Saves the cut-out and the black-and-white mask into `temp/cleaned/`
+- Returns a dictionary: where the files were saved, the method used, the object's box, its size in pixels, and what fraction of the image it takes up
+- If something goes wrong, returns `ok: False` with a message saying what to try instead (instead of crashing), so the agent can read it and retry
+
+**Function 9 — `main`**
+- Opens the webcam (stops with an error if it can't)
+- Asks the user to choose: (1) capture images, (2) record video, or (3) clean a saved file
+- Runs the chosen function
+- Always releases the webcam at the end
+
+**Connecting to the agent**
+- `main_code.py` imports `clean_capture` and puts it in the agent's tool list (`tools = [clean_capture]`)
+- The agent reads the function's description to decide when to call it and what to pass in
+
+Only runs the menu if you execute this file directly (`python vision.py`), not if it's imported elsewhere
