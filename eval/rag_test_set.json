@@ -1,0 +1,232 @@
+[
+  {
+    "id": "q01",
+    "question": "What is the dynamic viscosity of glycerin at 20 °C in SI units?",
+    "expected_answer": "About 1.50 N·s/m² (density 1,260 kg/m³; kinematic viscosity 1.19e-3 m²/s).",
+    "gold_pdf_pages": [
+      2
+    ],
+    "gold_printed_pages": [
+      "inside front cover (Table 1.6)"
+    ],
+    "tests": "Exact lookup inside a dense table chunk (keyword/BM25)."
+  },
+  {
+    "id": "q02",
+    "question": "What is a Newtonian fluid?",
+    "expected_answer": "A fluid whose shearing stress is linearly related to the rate of shearing strain (rate of angular deformation); most common liquids and gases are Newtonian.",
+    "gold_pdf_pages": [
+      39
+    ],
+    "gold_printed_pages": [
+      "15"
+    ],
+    "tests": "Simple definition lookup."
+  },
+  {
+    "id": "q03",
+    "question": "Why can bubbles suddenly appear inside a pump or valve and damage it, even when the water is not hot?",
+    "expected_answer": "Boiling (vapor bubble formation) starts whenever the absolute pressure drops to the vapor pressure; it can be caused at a fixed temperature by lowering the pressure, not only by heating (p48). In pumps, valves and propellers, high-speed flow creates local low pressure, so bubbles form; when they are carried into higher-pressure regions they collapse violently, producing large pressure transients that damage nearby surfaces over time. This is cavitation (p48, p149).",
+    "gold_pdf_pages": [
+      48,
+      149
+    ],
+    "gold_printed_pages": [
+      "24",
+      "125"
+    ],
+    "tests": "Vocabulary mismatch: the query avoids the words 'cavitation' and 'vapor pressure' (vector search / HyDE)."
+  },
+  {
+    "id": "q04",
+    "question": "At what Reynolds numbers is flow in a round pipe laminar, and when is it turbulent?",
+    "expected_answer": "Laminar if Re is less than about 2100; turbulent if Re is greater than about 4000; in between, the flow may switch between laminar and turbulent (transitional).",
+    "gold_pdf_pages": [
+      427,
+      440
+    ],
+    "gold_printed_pages": [
+      "403",
+      "416"
+    ],
+    "tests": "Specific numbers; the value 2100 also appears in many other places (distractor chunks)."
+  },
+  {
+    "id": "q05",
+    "question": "How long is the entrance region for laminar flow in a pipe?",
+    "expected_answer": "ℓe/D ≈ 0.06 Re for laminar flow (Eq. 8.1); for turbulent flow ℓe/D ≈ 4.4 Re^(1/6).",
+    "gold_pdf_pages": [
+      429
+    ],
+    "gold_printed_pages": [
+      "405"
+    ],
+    "tests": "Formula retrieval; equation text is often garbled by PDF extraction."
+  },
+  {
+    "id": "q06",
+    "question": "What assumptions restrict the use of the Bernoulli equation?",
+    "expected_answer": "Inviscid flow, incompressible flow, steady flow, and flow along a streamline.",
+    "gold_pdf_pages": [
+      318,
+      134
+    ],
+    "gold_printed_pages": [
+      "294",
+      "110"
+    ],
+    "tests": "List-type answer; the topic is spread across several chapters."
+  },
+  {
+    "id": "q07",
+    "question": "State the Buckingham pi theorem.",
+    "expected_answer": "If an equation involving k variables is dimensionally homogeneous, it can be reduced to a relationship among k − r independent dimensionless products (pi terms), where r is the minimum number of reference dimensions needed to describe the variables.",
+    "gold_pdf_pages": [
+      373
+    ],
+    "gold_printed_pages": [
+      "349"
+    ],
+    "tests": "Named concept (keyword) plus a precise statement."
+  },
+  {
+    "id": "q08",
+    "question": "What are the sea-level pressure, temperature, and density of the U.S. standard atmosphere?",
+    "expected_answer": "Pressure 101.33 kPa (abs), temperature 288.15 K (15 °C), density 1.225 kg/m³ (Table 2.1).",
+    "gold_pdf_pages": [
+      73
+    ],
+    "gold_printed_pages": [
+      "49"
+    ],
+    "tests": "Table on a page mixed with figure labels; checks that chunking keeps the table intact."
+  },
+  {
+    "id": "q09",
+    "question": "Using the textbook's value for the specific weight of seawater, what is the gauge pressure 100 m below the ocean surface?",
+    "expected_answer": "About 1.01 MPa (1,010 kPa): p = γh = 10.1 kN/m³ × 100 m, using Table 1.6 and the hydrostatic relation p1 = γh + p2 (Eq. 2.7).",
+    "gold_pdf_pages": [
+      2,
+      68
+    ],
+    "gold_printed_pages": [
+      "inside front cover (Table 1.6)",
+      "44"
+    ],
+    "tests": "Multi-hop: needs a table value plus an equation from different chunks, then a calculation."
+  },
+  {
+    "id": "q10",
+    "question": "How does the textbook explain the lattice Boltzmann method?",
+    "expected_answer": "Not covered in this book. The system should say it can't find this rather than make up an answer.",
+    "gold_pdf_pages": [],
+    "gold_printed_pages": [],
+    "tests": "Out-of-scope / hallucination check (zero matches in the text)."
+  },
+  {
+    "id": "q11",
+    "question": "Why does the textbook say pipe flow becomes turbulent at a Reynolds number of 1000?",
+    "expected_answer": "It doesn't. The book gives laminar below about 2100 and turbulent above about 4000 for round pipes. The system should correct the false premise rather than explain it.",
+    "gold_pdf_pages": [
+      427
+    ],
+    "gold_printed_pages": [
+      "403"
+    ],
+    "tests": "False premise: does the system push back instead of going along with it?"
+  },
+  {
+    "id": "q12",
+    "question": "What is the minimum absolute pressure at a pump inlet that avoids cavitation when pumping carbon tetrachloride at 20 °C?",
+    "expected_answer": "About 13 kPa (abs), i.e. the vapor pressure of carbon tetrachloride at 20 °C, 1.3 × 10^4 N/m² (Table 1.6).",
+    "gold_pdf_pages": [
+      2,
+      48
+    ],
+    "gold_printed_pages": [
+      "inside front cover (Table 1.6)",
+      "24"
+    ],
+    "tests": "Distractor trap: homework Problem 1.114 (PDF p62) has nearly the same wording but no answer. The real answer needs the table plus the cavitation concept."
+  },
+  {
+    "id": "q13",
+    "question": "What is the density of water?",
+    "expected_answer": "It depends on temperature. The book lists 999 kg/m³ at 15.6 °C (1.94 slugs/ft³ at 60 °F) in Table 1.6, with temperature-dependent values in Appendix B. A good answer states the conditions or asks.",
+    "gold_pdf_pages": [
+      2
+    ],
+    "gold_printed_pages": [
+      "inside front cover (Table 1.6)"
+    ],
+    "tests": "Underspecified question: several valid values (SI/BG units, different temperatures)."
+  },
+  {
+    "id": "q14",
+    "question": "What is the difference between the Eulerian and Lagrangian descriptions of fluid flow?",
+    "expected_answer": "Eulerian: prescribe properties (pressure, velocity, etc.) as functions of space and time at fixed points, e.g. a thermometer fixed at the top of a chimney. Lagrangian: follow individual fluid particles and track how their properties change with time, e.g. a thermometer riding on one particle of smoke.",
+    "gold_pdf_pages": [
+      184
+    ],
+    "gold_printed_pages": [
+      "160"
+    ],
+    "tests": "Comparison of two concepts; the answer needs both halves."
+  },
+  {
+    "id": "q15",
+    "question": "How are the Moody chart and the Colebrook formula related, and what is awkward about using the Colebrook formula?",
+    "expected_answer": "The Moody chart (Fig. 8.20) is a graphical representation of the Colebrook formula (Eq. 8.35), an empirical fit of pipe-flow data giving friction factor f versus Re and relative roughness ε/D. The Colebrook formula is implicit in f, so it must be solved iteratively.",
+    "gold_pdf_pages": [
+      453,
+      454,
+      455
+    ],
+    "gold_printed_pages": [
+      "429",
+      "430",
+      "431"
+    ],
+    "tests": "Relationship spanning a figure and adjacent text across pages."
+  },
+  {
+    "id": "q16",
+    "question": "In the textbook's siphon example, what is the maximum hill height over which water can be siphoned without cavitation?",
+    "expected_answer": "H = 28.2 ft (Example 3.10, water at 60 °F, tank free surface 15 ft above the tank bottom, hose exit 5 ft below it, atmospheric pressure 14.7 psia).",
+    "gold_pdf_pages": [
+      149,
+      150
+    ],
+    "gold_printed_pages": [
+      "125",
+      "126"
+    ],
+    "tests": "Retrieving a worked example's final answer, which comes after many lines of equations."
+  },
+  {
+    "id": "q17",
+    "question": "Who introduced the concept of the boundary layer, and when?",
+    "expected_answer": "Ludwig Prandtl (1875–1953), in a classic 1904 paper.",
+    "gold_pdf_pages": [
+      51,
+      53
+    ],
+    "gold_printed_pages": [
+      "27",
+      "29"
+    ],
+    "tests": "Easy named-fact lookup in the history section (BM25 baseline)."
+  },
+  {
+    "id": "q18",
+    "question": "At what Reynolds number does flow along a flat plate become turbulent?",
+    "expected_answer": "Approximately 500,000, with the length in the Reynolds number measured from the leading edge of the plate (Section 9.2.4). This differs from the ~2100/4000 values for pipes.",
+    "gold_pdf_pages": [
+      440
+    ],
+    "gold_printed_pages": [
+      "416"
+    ],
+    "tests": "Near-duplicate of Q4: the system must not answer with the pipe values."
+  }
+]

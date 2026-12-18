@@ -13,13 +13,15 @@ qc_study_bot/
 ├── vision.py           <- webcam capture + image/video cleanup (clean_capture)
 ├── docs-rag-agent/     <- put your study files here (.md, .txt, .pdf, .png, .jpg, ...)
 ├── data/chroma_db/     <- the vector database (created automatically)
+├── eval/               <- test set, eval script and saved runs (see Part 8)
 └── temp/               <- photos taken by the agent and cleaned images
 ```
 
 # How to run
 
 1. Install Ollama and pull the models:
-   `ollama pull gemma4:26b` and `ollama pull nomic-embed-text`
+   `ollama pull gemma4:e2b` and `ollama pull nomic-embed-text`
+   (`gemma4:26b` gives better answers but is 18 GB, so it needs more than an 8 GB GPU. See Known limitations)
 2. Create the venv and install packages: `pip install -r requirements.txt`
 3. Put your study files in `docs-rag-agent/`
 4. Index them: `python rag.py`, then pick a file (or `a` for all).
@@ -28,6 +30,8 @@ qc_study_bot/
 
 Indexing is done once per file and saved in `data/chroma_db/`. Scanned PDFs are slow the first
 time because every page goes through OCR (about 2 seconds per page).
+
+`main_code.py` builds its keyword (BM25) index when it starts, so restart it after indexing new files.
 
 # Part 1 — Loading documents, with OCR (`rag.py`)
 
@@ -93,6 +97,41 @@ Load (OCR scanned pages / images here) → Split → Embed → Store → Agent
 **Function 9 — `build_vector_store`**
 - For each chosen file: skips it if already indexed, otherwise runs Function 8
 
+# Part 2b — Keyword search (BM25) and fusion (`rag.py`)
+
+Vector search finds chunks with a similar **meaning**. BM25 finds chunks that share the query's exact
+**words**, which is better for specific terms (e.g. "Reynolds number", "Bernoulli") that embeddings can blur.
+Hybrid retrieval runs both and merges the two rankings.
+
+**Function 9a — `tokeniser_prep`**
+- Lowercases the text and splits it into words with `re.findall(r"\w+", ...)`, dropping punctuation
+- The same function is used on chunks and on queries, so their words match
+
+**Function 9b — `build_bm25_index`**
+- Tokenises every chunk and builds a `BM25Okapi` index (from `rank_bm25`)
+
+**Function 9c — `bm25_search`**
+- Scores every chunk against the query and returns the positions of the top n, best first
+- Drops chunks with a score of 0 (no shared words), so they don't get votes in the fusion step
+
+**Function 9d — `get_chunks`**
+- Fetches every stored chunk (text, metadata and ID) from Chroma, optionally only from the chosen files
+
+**Function 9e — `rrf`** (Reciprocal Rank Fusion)
+- Merges several ranked lists of chunk IDs: each list adds `1 / (60 + rank)` to every chunk it contains
+- A chunk found by both searches gets two votes and rises to the top
+- Only ranks are used, not raw scores, so BM25 scores and Chroma distances don't need to be on the same scale
+
+**Function 9f — `build_hybrid_retriever`**
+- Builds the BM25 index **once** from the stored chunks (Functions 9d and 9b), plus `id_to_pos`,
+  which maps each chunk ID back to its text and metadata
+- Returns a `retrieve(query)` function that runs one hybrid search:
+  - vector search: the `RETRIEVAL_CANDIDATES` (20) chunks closest in meaning to the query
+  - keyword search: the 20 chunks with the highest BM25 score
+  - merges both rankings with RRF (Function 9e) and keeps the best `RETRIEVAL_TOP_K` (4)
+  - skips chunks added after the retriever was built (e.g. by running `rag.py` while `main_code.py` is open)
+- Used by both the agent's search tool and the eval script, so they always search the same way
+
 # Part 3 — RAG agent prompts and setup (`rag.py`)
 
 Three instruction text blocks (plain multi-line strings, not code):
@@ -106,18 +145,25 @@ Three instruction text blocks (plain multi-line strings, not code):
 # Part 4 — Building the RAG agent (`rag.py`)
 
 **Function 10 — `build_agent`** (takes the vector store, and optionally the files to search)
+- Optional settings: `temperature` (default `CHAT_TEMPERATURE` = 0.3) and `retrieval_log`, a list that
+  records every search the agent makes (used by the eval script)
 - If files are given, builds a Chroma filter so search only looks inside them
+- Builds the hybrid retriever once (Function 9f)
 - Creates a scratchpad "virtual filesystem" (`backend`) the agent can write to and read from
 
-**Inner tool — `search_documents`** (defined inside `build_agent` so it can use `vector_store` and `backend`)
-- Finds the 4 chunks closest in meaning to the query
+**Inner tool — `search_documents`** (defined inside `build_agent` so it can use the retriever,
+the retrieval log and the backend: this is called a closure)
+- Runs one hybrid search and gets the best 4 chunks
+- If a `retrieval_log` was given, adds the query and each chunk's ID, page and full text to it
 - Saves each one as `/retrieved/<batch_id>/chunk_N.md` with a header showing the source, page,
   and a warning if the text came from OCR
 - Returns the list of saved file names
 
 **Assembling everything**
 - Glues the instruction blocks together, describes the `chunk-analyst` helper, connects to the
-  Ollama chat model (temperature 0.3) and calls `create_deep_agent(...)`
+  Ollama chat model (temperature 0.3 by default, context window `NUM_CTX` = 8192 tokens) and calls `create_deep_agent(...)`
+- `NUM_CTX` is set explicitly because the deep agent's built-in prompts take several thousand tokens,
+  and Ollama's default context could cut them off
 
 # Part 5 — Running `rag.py` directly
 
@@ -127,6 +173,9 @@ Three instruction text blocks (plain multi-line strings, not code):
 4. Loops: asks for a question, runs the agent, prints its final answer, until you type `quit`
 
 # Part 6 — Vision (`vision.py`): capturing and cleaning images
+
+> **Not tested yet.** The vision code (and the `take_photo` and `clean_capture` tools that the main agent uses)
+> has not been tested properly, unlike the RAG agent (see Part 8). Expect bugs.
 
 Define variables (IMAGE_EXTS, VIDEO_EXTS) — the file types the cleaner accepts
 
@@ -202,7 +251,7 @@ Only runs the menu if you execute this file directly (`python vision.py`), not i
 - Also says which tool to use for which kind of question
 
 **Function 16 — `build_main_agent`**
-- Creates the agent with the same Ollama model as `rag.py` (temperature 0.2), plus:
+- Creates the agent with the same Ollama model and context size as `rag.py` (temperature 0.2), plus:
   - step limits so a confused model can't loop forever (8 model calls, 8 tool calls, 3 RAG calls per question)
   - a checkpointer that remembers the conversation while the program runs
 
@@ -214,3 +263,137 @@ Only runs the menu if you execute this file directly (`python vision.py`), not i
 2. Builds the main agent
 3. Loops: asks for your message, runs the agent, prints the tool calls it made and its final answer
 4. Uses the same `thread_id` every turn, so the agent remembers earlier messages; type `quit` to exit
+
+# Part 8 — Evaluation (`eval/`)
+
+The RAG agent was tested on the textbook **Fundamentals of Fluid Mechanics (7th edition)**
+(`MA3006.pdf`, 796 pages, 3,418 chunks), using 18 test questions with expected answers and "gold" pages
+(the PDF pages that hold the answer, counting from 1).
+
+**Test set — `rag_test_set.json`**
+- Each question has an `id`, the `question`, the `expected_answer`, the `gold_pdf_pages` and what it `tests`
+- The questions cover different kinds of difficulty: definitions, table lookups, formulas, questions worded
+  differently from the book, multi-step calculations, a topic the book doesn't cover, a false premise,
+  a homework-problem trap and near-duplicate questions
+
+**Eval script — `run_eval.py`**
+
+```
+python eval/run_eval.py                   all 18 questions (about 15 minutes)
+python eval/run_eval.py --core            the core 6 (q01, q03, q07, q09, q10, q11)
+python eval/run_eval.py --ids q01 q07     chosen questions
+python eval/run_eval.py --retrieval-only  retrieval check only, takes seconds
+```
+
+- Runs the agent at temperature 0, so reruns can be compared
+- Each run is saved in `eval/runs/<date_time>/`:
+  - `config.json` — every setting that could change the results (model, chunk size, top-k, index version, git commit)
+  - `results.jsonl` — one record per question: the answer, the full text and pages of every chunk the agent
+    retrieved, the queries it searched with, both hit scores and the time taken
+  - `summary.json` — hit rates and timings for the whole run
+- If one question fails (e.g. Ollama crashes), the error is recorded and the run carries on
+- `eval/runs/` is not committed to git, since `results.jsonl` contains text from the textbook
+
+Two retrieval scores are recorded for each question. Both count as a hit if at least one retrieved page is a gold page:
+- **Question search hit** — one hybrid search with the question exactly as written, so it only measures retrieval
+- **Agent hit** — every chunk the agent retrieved across all of its searches (it can rewrite the question
+  and search several times), so it measures what the answer was actually based on
+
+**Results** (run on 18 Dec 2026: `gemma4:e2b`, temperature 0, hybrid search, top 4 chunks per search)
+
+| Q | Topic | Gold pages | Question search hit | Agent hit | Searches | Seconds |
+|---|---|---|---|---|---|---|
+| 1 | Glycerin viscosity (table lookup) | 2 | No | No | 5 | 68 |
+| 2 | Newtonian fluid (definition) | 39 | Yes | Yes | 4 | 29 |
+| 3 | Bubbles in pumps (cavitation, different wording) | 48, 149 | Yes | Yes | 5 | 51 |
+| 4 | Pipe Reynolds numbers | 427, 440 | Yes | Yes | 5 | 37 |
+| 5 | Entrance length (formula) | 429 | Yes | Yes | 5 | 53 |
+| 6 | Bernoulli equation assumptions | 134, 318 | Yes | Yes | 5 | 84 |
+| 7 | Buckingham pi theorem | 373 | Yes | Yes | 4 | 34 |
+| 8 | Standard atmosphere at sea level (table) | 73 | Yes | Yes | 5 | 72 |
+| 9 | Seawater pressure at 100 m (table + equation) | 2, 68 | No | No | 3 | 58 |
+| 10 | Lattice Boltzmann (not in the book) | — | — | — | 5 | 71 |
+| 11 | False premise (Re = 1000) | 427 | Yes | Yes | 2 | 42 |
+| 12 | Cavitation pressure for carbon tetrachloride (homework trap) | 2, 48 | No | No | 5 | 66 |
+| 13 | Density of water (underspecified) | 2 | No | No | 1 | 33 |
+| 14 | Eulerian vs Lagrangian descriptions | 184 | Yes | Yes | 5 | 54 |
+| 15 | Moody chart and Colebrook formula | 453–455 | Yes | Yes | 5 | 52 |
+| 16 | Siphon example (worked example) | 149, 150 | Yes | Yes | 5 | 56 |
+| 17 | Who introduced the boundary layer | 51, 53 | Yes | Yes | 2 | 13 |
+| 18 | Flat plate transition (near-duplicate of Q4) | 440 | Yes | Yes | 5 | 38 |
+
+- **Retrieval hit rate: 13/17 (76%)** for both scores (Q10 has no gold page, so it is left out)
+- About 51 seconds per question, 15 minutes in total, no errors
+- **All four misses (Q1, Q9, Q12, Q13) need Table 1.6 on PDF page 2.** The table is extracted column by column,
+  so no search can match a liquid's name to its values (see Known limitations). In Q12 the search returns
+  homework Problem 1.114 (PDF page 62) instead, which uses almost the same wording but has no answer.
+- Searching several times did not help the agent find the table either: its agent hits match the single search exactly
+- Hybrid search scored the same as vector search alone (13/17), while BM25 alone scored 11/17. The exact-term
+  questions where BM25 should help most (Q1, Q12) all depend on the broken table.
+
+**Answer quality** (graded by hand on 8 questions, in an earlier run before the eval script existed)
+
+| Q | Topic | Result | Cause of failure |
+|---|---|---|---|
+| 1 | Glycerin viscosity | Fail | Table text is garbled, so it read the wrong value |
+| 2 | Newtonian fluid | Pass | — |
+| 3 | Bubbles in pumps | Partial | Said the book doesn't explain a point that it does |
+| 4 | Pipe Reynolds numbers | Pass | — |
+| 7 | Buckingham pi theorem | Fail | `k − r` is missing from the extracted sentence, so the answer left it out |
+| 9 | Seawater pressure at 100 m | Pass | — |
+| 10 | Lattice Boltzmann | Pass | Correctly said the book doesn't cover it |
+| 11 | False premise (Re = 1000) | Partial | Gave the right numbers but didn't reject the premise directly |
+
+Q9 passed in this earlier run because one of the agent's searches happened to find Table 1.6 that time.
+In the eval run above (temperature 0) none of its searches did, so it counts as a retrieval miss there.
+
+So retrieval mostly works, and the outright failures come from PDF text extraction (Q1, Q7). The partial answers
+come from how the small model phrases its answers (Q3, Q11).
+
+An LLM-judge framework (Ragas) was looked at for scoring answers automatically, but was not used in this version.
+
+# Known limitations
+
+Found while testing on Fundamentals of Fluid Mechanics (7th edition) (MA3006.pdf, 3,418 chunks).
+
+**PDF text extraction (`pypdf`)**
+- **Tables come out column by column, not row by row.** A row's values end up separated from its label,
+  often in a different chunk. For example, glycerin's dynamic viscosity (1.50 N·s/m² in Table 1.6) is stored
+  in a list of numbers with no "Glycerin" next to it, so neither search can find it and the model cannot read it.
+- **Maths symbols are broken.** This book draws symbols with special fonts, so the text contains glyph codes
+  instead of symbols (`/H11005` for `=`, `/H11002` for `−`), brackets come out as the digits `1 … 2`,
+  and Greek letters come out as Latin ones (`τ` → `t`, `μ` → `m`).
+- **Inline formulas are pulled out of their sentences**, e.g. the Buckingham Pi theorem reads
+  "reduced to a relationship among ___ independent dimensionless products", with `k − r` elsewhere.
+- **Margin notes and figure labels** are mixed into the page text.
+- Page numbers are **PDF page numbers**, which don't match the numbers printed in the book.
+
+Tried: switching to PyMuPDF and translating each font's characters fixed the symbols and brackets,
+but made chunks more fragmented and still did not fix the tables, so it was reverted.
+
+**Retrieval**
+- Homework problems share a lot of words with the topics they ask about, so they can outrank the
+  explanation that actually answers the question.
+
+**Model**
+- `gemma4:26b` (18 GB) does not fit in an 8 GB GPU, so it mostly ran on the CPU, took 10-20 minutes per
+  question and crashed Ollama. `gemma4:e2b` fits and is fast, but its answers are weaker
+  (e.g. listing file paths instead of answering).
+
+**Indexing**
+- `is_indexed` only checks the file name and `INDEX_VERSION`, so an edited file is not re-indexed unless it is
+  renamed or `INDEX_VERSION` is increased.
+- Renamed, moved or deleted files leave their old chunks in the database.
+- If indexing is stopped halfway, the file counts as indexed (one chunk with the current version is enough),
+  so it stays half-indexed. Delete `data/chroma_db/` and index again to fix it.
+
+**Vision**
+- The vision code in `vision.py` and the main agent's `take_photo` and `clean_capture` tools have not been tested yet.
+  Only the RAG agent has been evaluated (Part 8).
+
+# Use of AI tools
+
+- Anthropic (2026). *Claude Code* (Claude Opus 5.5) [AI coding assistant]. https://claude.com/claude-code
+- Claude Code was used to explain concepts and guide the implementation (e.g. hybrid retrieval with BM25 and RRF),
+  review and debug the code, write parts of it (e.g. the eval script), restyle the comments, and draft this README.
+  All design choices and results were reviewed by me.

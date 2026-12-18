@@ -68,7 +68,13 @@ OCR_MIN_CONFIDENCE = 0.5
 # so PDFs indexed before OCR was added get their scanned pages added.
 INDEX_VERSION = 2
 
-CHAT_MODEL = "gemma4:26b" # Must match a model shown by "ollama list"
+# Must match a model shown by "ollama list".
+# gemma4:26b (18 GB) does not fit in the RTX 4060's 8 GB of VRAM, so it mostly ran on the CPU (very slow) and crashed Ollama,
+# so we use the smaller gemma4:e2b instead.
+CHAT_MODEL = "gemma4:e2b"
+# Context window size in tokens. The deep agent's built-in prompts and tool descriptions take up several thousand tokens,
+# so we set it explicitly to stop Ollama's default from cutting the prompt off. A bigger context needs more VRAM.
+NUM_CTX = 8192
 # The tutorial uses OpenAIEmbeddings, which needs a paid API key, so we use a local Ollama model instead.
 # Pull it once first with: ollama pull nomic-embed-text
 EMBEDDING_MODEL = "nomic-embed-text"
@@ -83,6 +89,14 @@ CHUNK_OVERLAP = 200
 # Sending every chunk at once makes one huge request to Ollama (slow, and it can time out)
 # and can go over Chroma's maximum batch size.
 EMBED_BATCH_SIZE = 64
+
+# Hybrid search settings: each search takes this many candidates from vector search and from BM25,
+# merges them with RRF, and keeps the best RETRIEVAL_TOP_K chunks
+RETRIEVAL_CANDIDATES = 20
+RETRIEVAL_TOP_K = 4
+
+# Default temperature for the RAG agent's chat model. The eval script uses 0 instead, so reruns are comparable.
+CHAT_TEMPERATURE = 0.3
 
 
 # 1. Choose and load a document
@@ -376,6 +390,50 @@ def rrf(ranked_lists: list[list[str]], k: int = 60) -> list[str]:
     return sorted(scores, key=scores.get, reverse=True)
 
 
+def build_hybrid_retriever(vector_store: Chroma, search_filter: dict | None = None):
+    """Build the BM25 index once, and return a function that runs hybrid search (vector + BM25 + RRF) for a query.
+
+    Both the agent's search tool and the eval script use this, so they always search the same way.
+    """
+    # Build the BM25 index once here, instead of on every search, since the chunks do not change while it is used
+    chunks = get_chunks(vector_store, search_filter)
+    bm25 = None # Stays None if nothing has been indexed yet
+    if chunks["documents"]:
+        bm25 = build_bm25_index(chunks["documents"])
+    # Map each chunk ID to its position in chunks, so a fused ID can be turned back into its text and metadata
+    # with chunks["documents"][pos] and chunks["metadatas"][pos]
+    id_to_pos = {chunk_id: pos for pos, chunk_id in enumerate(chunks["ids"])}
+
+    # Defined inside build_hybrid_retriever so it can use chunks, bm25 and id_to_pos (a closure)
+    def retrieve(query: str, k: int = RETRIEVAL_TOP_K) -> list[Document]:
+        """Return the k best chunks for the query, best first."""
+        # Vector search: the chunks closest in meaning to the query, best first
+        vector_results = vector_store.similarity_search(query, k=RETRIEVAL_CANDIDATES, filter=search_filter)
+        # Only keep IDs that are in chunks. A file indexed after this retriever was built
+        # (e.g. by running rag.py while main_code.py is open) is not in chunks,
+        # so looking it up in id_to_pos below would crash with a KeyError.
+        vector_ids = [doc.id for doc in vector_results if doc.id in id_to_pos]
+
+        # Keyword search: the chunks sharing the most words with the query, best first.
+        # bm25 is None when nothing was indexed, so we skip it and rely on vector search alone.
+        bm25_positions = bm25_search(bm25, query, n=RETRIEVAL_CANDIDATES) if bm25 is not None else []
+        bm25_ids = [chunks["ids"][i] for i in bm25_positions]
+
+        # Merge both rankings with RRF and keep the k best chunk IDs
+        fused_ids = rrf([vector_ids, bm25_ids])[:k]
+
+        # Turn each fused ID back into a Document (ID + text + metadata). Going through fused_ids in order keeps the RRF ranking.
+        retrieved_docs = []
+        for chunk_id in fused_ids:
+            pos = id_to_pos[chunk_id]
+            retrieved_docs.append(
+                Document(id=chunk_id, page_content=chunks["documents"][pos], metadata=chunks["metadatas"][pos])
+            )
+        return retrieved_docs
+
+    return retrieve
+
+
 # 5. Agent: prompts
 # Triple quotes """...""" make a string that can span multiple lines.
 
@@ -430,10 +488,17 @@ MAX_CONCURRENT_ANALYSTS = 3
 
 # 5. Agent: build it
 
-def build_agent(vector_store: Chroma, files: list[Path] | None = None):
+def build_agent(
+    vector_store: Chroma,
+    files: list[Path] | None = None,
+    temperature: float = CHAT_TEMPERATURE,
+    retrieval_log: list | None = None,
+):
     """Create the deep agent with a search tool and a chunk-analyst subagent.
 
     If `files` is given, searches only look inside those files.
+    If `retrieval_log` is given (a list), every search the agent makes is added to it, so the eval script can see
+    which chunks the agent actually retrieved.
     """
     # Chroma "where" filter, so searches only return chunks from the chosen file(s).
     # None means no filter (search everything in the database).
@@ -443,14 +508,8 @@ def build_agent(vector_store: Chroma, files: list[Path] | None = None):
         # One file: match it exactly. Several files: "$in" matches any source in the list.
         search_filter = {"source": sources[0]} if len(sources) == 1 else {"source": {"$in": sources}}
 
-    # Build the BM25 index once here, instead of on every search, since the chunks do not change while the agent runs
-    chunks = get_chunks(vector_store, search_filter)
-    bm25 = None # Stays None if nothing has been indexed yet
-    if chunks["documents"]:
-        bm25 = build_bm25_index(chunks["documents"])
-    # Map each chunk ID to its position in chunks, so a fused ID can be turned back into its text and metadata
-    # with chunks["documents"][pos] and chunks["metadatas"][pos]
-    id_to_pos = {chunk_id: pos for pos, chunk_id in enumerate(chunks["ids"])}
+    # Hybrid search (vector + BM25 + RRF). The BM25 index is built once here, not on every search.
+    retrieve = build_hybrid_retriever(vector_store, search_filter)
 
     # The backend is the agent's virtual filesystem. The search tool writes chunks into it,
     # and the agent's built-in read_file/grep tools read them back.
@@ -460,8 +519,8 @@ def build_agent(vector_store: Chroma, files: list[Path] | None = None):
     # @tool is a decorator: it wraps the function below and turns it into a tool the agent can call.
     # parse_docstring=True reads the "Args:" section of the docstring to tell the model what each parameter means,
     # so the docstring matters here.
-    # This function is defined inside build_agent so it can use vector_store, search_filter, chunks, bm25,
-    # id_to_pos and backend from the surrounding function (this is called a closure).
+    # This function is defined inside build_agent so it can use retrieve, retrieval_log and backend
+    # from the surrounding function (this is called a closure).
     @tool(parse_docstring=True)
     def search_documents(query: str) -> str:
         """Search the study documents and save matching chunks to the agent filesystem.
@@ -472,29 +531,17 @@ def build_agent(vector_store: Chroma, files: list[Path] | None = None):
         Returns:
             File paths where retrieved chunks were saved under /retrieved/.
         """
-        # Vector search: the 20 chunks closest in meaning to the query, best first
-        vector_results = vector_store.similarity_search(query, k=20, filter=search_filter)
-        # Only keep IDs that are in chunks. A file indexed after this agent was built
-        # (e.g. by running rag.py while main_code.py is open) is not in chunks,
-        # so looking it up in id_to_pos below would crash with a KeyError.
-        vector_ids = [doc.id for doc in vector_results if doc.id in id_to_pos]
+        # The best chunks for this query from hybrid search, best first
+        retrieved_docs = retrieve(query)
 
-        # Keyword search: the 20 chunks sharing the most words with the query, best first.
-        # bm25 is None when nothing was indexed, so we skip it and rely on vector search alone.
-        bm25_positions = bm25_search(bm25, query, n=20) if bm25 is not None else []
-        bm25_ids = [chunks["ids"][i] for i in bm25_positions]
-
-        # Merge both rankings with RRF and keep the 4 best chunk IDs
-        fused_ids = rrf([vector_ids, bm25_ids])[:4]
-
-        # Turn each fused ID back into a Document (text + metadata), so the loop below can stay the same.
-        # Going through fused_ids in order keeps the RRF ranking.
-        retrieved_docs = []
-        for chunk_id in fused_ids:
-            pos = id_to_pos[chunk_id]
-            retrieved_docs.append(
-                Document(page_content=chunks["documents"][pos], metadata=chunks["metadatas"][pos])
-            )
+        # Record this search for the eval script: the query, and the ID, page and full text of each chunk
+        if retrieval_log is not None:
+            retrieval_log.append({
+                "query": query,
+                "chunk_ids": [doc.id for doc in retrieved_docs],
+                "pages": [doc.metadata.get("page") for doc in retrieved_docs],
+                "texts": [doc.page_content for doc in retrieved_docs],
+            })
 
         batch_id = uuid.uuid4().hex[:8] # Short random ID, so each search saves its chunks in its own folder
 
@@ -548,7 +595,7 @@ def build_agent(vector_store: Chroma, files: list[Path] | None = None):
     }
 
     # temperature controls randomness: 0 = most predictable, higher = more creative
-    model = ChatOllama(model=CHAT_MODEL, temperature=0.3)
+    model = ChatOllama(model=CHAT_MODEL, temperature=temperature, num_ctx=NUM_CTX)
 
     return create_deep_agent(
         model=model,

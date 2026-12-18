@@ -187,7 +187,7 @@ If a tool returns an error, say what went wrong in one line and suggest a fix
 def build_main_agent():
     """Create the main agent with every tool, step limits and conversation memory."""
     # temperature controls randomness: 0 = most predictable, higher = more creative
-    llm = ChatOllama(model=rag.CHAT_MODEL, temperature=0.2) # Same model as rag.py
+    llm = ChatOllama(model=rag.CHAT_MODEL, temperature=0.2, num_ctx=rag.NUM_CTX) # Same model and context size as rag.py
 
     return create_agent(
         model=llm,
