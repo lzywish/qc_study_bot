@@ -7,3 +7,4 @@ temp/cleaned/
 eval/runs/
 data/conversations/
 temp/uploads/
+.env
