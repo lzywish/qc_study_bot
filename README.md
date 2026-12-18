@@ -241,22 +241,29 @@ Only runs the menu if you execute this file directly (`python vision.py`), not i
 
 **Maths tools — `add`, `multiply`, `divide`**
 - So the agent computes exact answers instead of guessing at arithmetic
+- `divide` returns an error message for division by zero instead of crashing the chat loop
 
 `TOOLS` is the list of every tool above.
 
 **The prompt — `SYSTEM_PROMPT`**
 - Combines **Chain-of-Thought** and **ReAct** in one agent:
   - ReAct = the agent's loop: think → call a tool → read the result → repeat
-  - CoT = the prompt makes the model write a `Thought:` before each tool call, and reason in numbered steps before its final `Answer:`
-- Also says which tool to use for which kind of question
+  - CoT = the model's built-in thinking runs before each tool call (see Function 16), and the prompt makes it
+    reason in numbered steps before its final `Answer:`
+- Also says which tool to use for which kind of question: **every technical question** goes to `ask_study_docs`,
+  even if the model thinks it already knows the answer, and only everyday questions are answered directly
 
 **Function 16 — `build_main_agent`**
 - Creates the agent with the same Ollama model and context size as `rag.py` (temperature 0.2), plus:
+  - `reasoning=True`, which turns on the model's built-in thinking and returns it separately from the reply
   - step limits so a confused model can't loop forever (8 model calls, 8 tool calls, 3 RAG calls per question)
   - a checkpointer that remembers the conversation while the program runs
+- Why `reasoning=True`: the prompt used to ask for a written `Thought:` line before each tool call. In testing, the small
+  model often wrote that line and then stopped without calling the tool (only 1 of 6 study questions reached
+  `ask_study_docs`). With built-in thinking and the broader routing rule, 4 of 6 did (see Part 8).
 
 **Function 17 — `show_steps`**
-- Prints the tool calls from each turn, so you can watch the ReAct loop
+- Prints a short extract of the model's thinking and the tool calls from each turn, so you can watch the ReAct loop
 
 **Function 18 — `main`** (runs when you execute `python main_code.py`)
 1. Sets up LangSmith
@@ -352,6 +359,25 @@ come from how the small model phrases its answers (Q3, Q11).
 
 An LLM-judge framework (Ragas) was looked at for scoring answers automatically, but was not used in this version.
 
+**Main agent (`main_code.py`) — tool routing smoke test**
+
+A quick check that the main agent picks the right tool (one prompt per tool, run from a script, not part of `eval/`):
+
+| Prompt | Expected tool | Before | After `reasoning=True` + routing rule |
+|---|---|---|---|
+| 6 study questions (e.g. "State the Buckingham pi theorem.") | `ask_study_docs` | 1 of 6 | **4 of 6** |
+| "What is 3.7 times 12.5?" | `multiply` | Pass (46.25) | Pass |
+| "Now multiply that result by 2." (memory) | `multiply` | Pass (92.5) | Pass |
+| "What is the capital of France?" | none | Pass | Pass |
+| "What is 10 divided by 0?" | `divide` | **Crashed** the chat loop | Correct answer ("undefined"), no crash |
+| Remove the background from a synthetic test image | `clean_capture` | Pass (exact bounding box) | Pass |
+
+- Before the fix, the model often wrote `Thought: ask_study_docs ...` as text and stopped, or printed raw
+  tool-call syntax, instead of calling the tool
+- The two study questions that still miss are both "What is a Newtonian fluid?": the model treats it as general
+  knowledge and answers from memory
+- `take_photo` was not tested (it would turn on the webcam), and the vision test only used a simple synthetic image
+
 # Known limitations
 
 Found while testing on Fundamentals of Fluid Mechanics (7th edition) (MA3006.pdf, 3,418 chunks).
@@ -379,6 +405,9 @@ but made chunks more fragmented and still did not fix the tables, so it was reve
 - `gemma4:26b` (18 GB) does not fit in an 8 GB GPU, so it mostly ran on the CPU, took 10-20 minutes per
   question and crashed Ollama. `gemma4:e2b` fits and is fast, but its answers are weaker
   (e.g. listing file paths instead of answering).
+- In the main agent, `gemma4:e2b` still answers some study questions from memory instead of calling
+  `ask_study_docs` (2 of 6 in testing, e.g. "What is a Newtonian fluid?"), so those answers have no sources and
+  can differ from the book (e.g. it said laminar below Re 2000 instead of the book's 2100).
 
 **Indexing**
 - `is_indexed` only checks the file name and `INDEX_VERSION`, so an edited file is not re-indexed unless it is

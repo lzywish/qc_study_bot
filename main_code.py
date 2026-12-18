@@ -9,8 +9,8 @@
 #
 # How CoT and ReAct are combined in one agent:
 #   ReAct   create_agent's loop: think -> call a tool -> read the result -> repeat
-#   CoT     the system prompt makes the model write a short "Thought:" before each tool call,
-#           and reason in numbered steps before its final "Answer:"
+#   CoT     the model's built-in thinking (reasoning=True) runs before each tool call,
+#           and the system prompt makes it reason in numbered steps before its final "Answer:"
 #
 # Run from the qc_study_bot folder, with the venv active:
 #   python main_code.py
@@ -149,8 +149,12 @@ def multiply(a: float, b: float) -> float:
 
 
 @tool
-def divide(a: float, b: float) -> float:
+def divide(a: float, b: float) -> float | str:
     """Divide a by b. b must not be zero."""
+    # Dividing by zero raises a ZeroDivisionError, which would crash the whole chat loop,
+    # so we return an error message instead, which the agent can read and explain to the user
+    if b == 0:
+        return "Error: cannot divide by zero."
     return a / b
 
 
@@ -162,21 +166,25 @@ TOOLS = [ask_study_docs, clean_capture_tool, take_photo, add, multiply, divide] 
 SYSTEM_PROMPT = """You are the user's study and quality-control assistant.
 
 How to work (think, act, check):
-1. Before EVERY tool call, write one short line starting with "Thought:" saying what
-   you need next and why that tool gives it.
-2. Call one tool, read its result, then decide the next step. Repeat until you can answer.
+1. Think about what you need next and which tool gives it, then call that tool.
+   Always call tools through tool calls, never by writing the tool's name in your reply.
+2. Read the tool's result, then decide the next step. Repeat until you can answer.
 3. Before the final answer, reason step by step in a few short numbered lines,
    then give the answer on a line starting with "Answer:".
 
 Which tool to use:
-- Questions about the user's notes, course material or documents -> ask_study_docs.
-  Cite the sources it returns. Never answer these from memory.
+- Any technical question (science, engineering or maths concepts, definitions, formulas,
+  theorems, physical data), and anything about the user's notes, course material or
+  documents -> ask_study_docs, EVEN IF you think you already know the answer.
+  The user's documents are the source of truth for these. Cite the sources it returns.
+  Never answer these from memory.
 - The user wants a new picture from the camera -> take_photo.
 - An image or video whose background or noise should be removed -> clean_capture.
   Start with method="auto". If it returns ok=False, read the error and try the
   method it suggests. Report the cutout_path and the object's size.
 - Arithmetic with more than single digits -> add / multiply / divide.
-- General questions that need none of the above -> answer directly, no tool.
+- Everyday, non-technical questions that need none of the above (e.g. general knowledge,
+  small talk) -> answer directly, no tool.
 
 If a tool returns an error, say what went wrong in one line and suggest a fix
 (for example a wrong file path). Never invent file paths or document content."""
@@ -186,8 +194,12 @@ If a tool returns an error, say what went wrong in one line and suggest a fix
 
 def build_main_agent():
     """Create the main agent with every tool, step limits and conversation memory."""
-    # temperature controls randomness: 0 = most predictable, higher = more creative
-    llm = ChatOllama(model=rag.CHAT_MODEL, temperature=0.2, num_ctx=rag.NUM_CTX) # Same model and context size as rag.py
+    # temperature controls randomness: 0 = most predictable, higher = more creative.
+    # reasoning=True turns on the model's built-in thinking (chain-of-thought). The thinking is returned separately,
+    # in additional_kwargs["reasoning_content"], so it no longer gets mixed into the reply and the tool calls.
+    # Before this, the prompt asked for a "Thought:" line before each tool call, and the small model often wrote that
+    # line and then stopped without actually calling the tool.
+    llm = ChatOllama(model=rag.CHAT_MODEL, temperature=0.2, num_ctx=rag.NUM_CTX, reasoning=True) # Same model and context size as rag.py
 
     return create_agent(
         model=llm,
@@ -204,11 +216,16 @@ def build_main_agent():
 
 
 def show_steps(messages, start: int) -> None:
-    """Print the tool calls from this turn, so you can watch the ReAct loop."""
+    """Print the model's thinking and tool calls from this turn, so you can watch the ReAct loop."""
     for msg in messages[start:]:
         if msg.type == "ai":
             # getattr(obj, name, default) reads an attribute, or gives the default if it is missing
-            for call in getattr(msg, "tool_calls", None) or []:
+            tool_calls = getattr(msg, "tool_calls", None) or []
+            # The model's built-in thinking (from reasoning=True), shortened to its first 150 characters on one line
+            thinking = msg.additional_kwargs.get("reasoning_content", "")
+            if thinking and tool_calls:
+                print(f"  (thinking) {thinking.strip().replace(chr(10), ' ')[:150]}...")
+            for call in tool_calls:
                 print(f"  -> calling {call['name']}({call['args']})")
         elif msg.type == "tool":
             preview = str(msg.content).replace("\n", " ")[:120] # First 120 characters, on one line
