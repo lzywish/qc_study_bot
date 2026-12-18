@@ -5,3 +5,5 @@ docs-rag-agent/
 desktop.ini
 temp/cleaned/
 eval/runs/
+data/conversations/
+temp/uploads/
